@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 from backend.secure_storage import SecureStorageError, protect_text, unprotect_text
+from backend.storage import write_json
 
 SECRET_KEYS={"gemini_api_key","groq_api_key"}
 SCAN_INTERVALS=(30,60,180,300,600)
@@ -20,12 +21,16 @@ def normalize_scan_interval(value: Any) -> int:
     return min(SCAN_INTERVALS,key=lambda interval:(abs(interval-seconds),interval))
 
 class SettingsStore:
-    def __init__(self, data_dir: Path): self.path=data_dir/"settings.json"; self.data=self._load()
+    def __init__(self, data_dir: Path):
+        self.path = data_dir / "settings.json"
+        self.read_error = False
+        self.data = self._load()
     def _load(self):
         data=dict(DEFAULTS); data["secrets"]={}
         migrated_interval=False
         try:
             raw=json.loads(self.path.read_text(encoding="utf-8"))
+            self.read_error = not isinstance(raw, dict)
             if isinstance(raw,dict):
                 for key,value in raw.items():
                     if key not in SECRET_KEYS: data[key]=value
@@ -38,7 +43,8 @@ class SettingsStore:
                 # upgrade earlier plaintext keys by encrypting on the next set/save
                 for key in SECRET_KEYS:
                     if raw.get(key): data.setdefault("_legacy",{})[key]=str(raw[key])
-        except (OSError,json.JSONDecodeError): pass
+        except FileNotFoundError: pass
+        except (OSError,ValueError): self.read_error = True
         data["secrets"] = data.get("secrets") if isinstance(data.get("secrets"),dict) else {}
         normalized_interval=normalize_scan_interval(data.get("scan_interval_sec"))
         migrated_interval=data.get("scan_interval_sec") != normalized_interval
@@ -50,9 +56,19 @@ class SettingsStore:
             self._save()
         return data
     def _save(self):
+        if self.read_error:
+            raise ValueError("Не удалось прочитать settings.json. Проверьте файл перед сохранением.")
         self.path.parent.mkdir(parents=True,exist_ok=True)
+        # A monitoring-only save must preserve keys from an older installation.
+        for key, value in self.data.get("_legacy", {}).items():
+            if key in SECRET_KEYS and value:
+                try:
+                    self.data["secrets"][key] = {"provider": "windows-dpapi", "value": protect_text(value)}
+                except SecureStorageError as exc:
+                    raise ValueError("Не удалось безопасно сохранить API-ключ.") from exc
         outgoing={k:v for k,v in self.data.items() if k not in SECRET_KEYS and k!="_legacy"}
-        self.path.write_text(json.dumps(outgoing,ensure_ascii=False,indent=2),encoding="utf-8")
+        write_json(self.path, outgoing)
+        self.data.pop("_legacy", None)
     def public(self):
         public={key:value for key,value in self.data.items() if key not in {"secrets","_legacy"}}
         # The UI needs an unambiguous saved/not-saved state, but must never

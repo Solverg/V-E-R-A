@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from backend.startup import StartupManager
 from backend.assistant import cached_description, chat, describe
 from backend.firewall import FirewallManager
 from backend.windows_icons import process_icons
+from backend.storage import write_json
+from backend.presets import Presets, MUTATIONS
 
 
 DATA_DIR_ENV = "VERA_DATA_DIR"
@@ -32,7 +35,10 @@ LEGACY_DATA_DIR_ENV = "KRISTINA_DATA_DIR"
 DEFAULT_DATA_DIR = Path.home() / ".vera"
 LEGACY_DATA_DIR = Path.home() / ".kristina_helper"
 VERA_DESCRIPTION = "V.E.R.A. — доверенный компонент приложения, который обеспечивает защиту и управление процессами."
-VERA_PROCESS_NAMES = {"vera.exe", "vera-desktop.exe", "vera-backend.exe"}
+VERA_PROCESS_NAMES = {
+    "vera.exe", "vera-desktop.exe", "vera-backend.exe",
+    "vera-backend-x86_64-pc-windows-msvc.exe",
+}
 
 
 def resolve_data_dir() -> Path:
@@ -56,13 +62,43 @@ class BlockRule:
 class BackendService:
     """JSON-backed process and block-rule operations with no GUI dependency."""
 
+    make_rule = BlockRule
+
     def __init__(self, data_dir: Path | None = None):
         self.data_dir = data_dir or resolve_data_dir()
         self._migrate_legacy_data()
         self.rules_path = self.data_dir / "blocked.json"
         self.settings = SettingsStore(self.data_dir)
         self.firewall = FirewallManager(self.data_dir)
-        self.session_kills = 0
+        self.session_path = self.data_dir / "session-stats.json"
+
+    @staticmethod
+    def _session_id() -> str:
+        # The desktop host owns the session. Its child changes on each request.
+        # Include creation time so PID reuse cannot revive a previous session.
+        parent = os.getppid()
+        try:
+            return f"{parent}:{psutil.Process(parent).create_time()}"
+        except (OSError, psutil.Error):
+            return str(parent)
+
+    def _session_total(self, increment: int = 0) -> int:
+        owner = self._session_id()
+        total = 0
+        try:
+            saved = json.loads(self.session_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("owner") == owner:
+                total = max(0, int(saved["terminated"]))
+        except (OSError, KeyError, ValueError, TypeError, OverflowError):
+            pass
+        if increment:
+            total += increment
+            try:
+                write_json(self.session_path, {"owner": owner, "terminated": total})
+            except OSError as exc:
+                # A statistics error must not repeat a completed launch cycle.
+                print(f"Не удалось сохранить счётчик сеанса: {exc}", file=sys.stderr)
+        return total
 
     @staticmethod
     def _normal_path(path: str) -> str:
@@ -106,19 +142,29 @@ class BackendService:
         path_key = str(exe_path or "").strip().lower()
         return f"{name_key}|{path_key}" if path_key else name_key
 
-    def _load_rules(self) -> dict[str, BlockRule]:
-        if not self.rules_path.exists():
-            return {}
+    def _load_rules(self, *, strict: bool = True) -> dict[str, BlockRule]:
         try:
             raw_rules = json.loads(self.rules_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise ValueError("Не удалось прочитать blocked.json. Данные не изменены.") from exc
             return {}
 
         rules: dict[str, BlockRule] = {}
         if not isinstance(raw_rules, list):
+            if strict:
+                raise ValueError("Ожидается список правил в blocked.json.")
             return rules
         for raw in raw_rules:
-            if not isinstance(raw, dict) or not raw.get("name"):
+            if (not isinstance(raw, dict) or not isinstance(raw.get("name"), str)
+                    or not raw["name"].strip() or not isinstance(raw.get("exe_path") or "", str)
+                    or raw.get("mode", "permanent") not in ("permanent", "kill_on_launch")
+                    or not isinstance(raw.get("enabled", True), bool)
+                    or not str(raw.get("kill_count", 0)).isdecimal()):
+                if strict:
+                    raise ValueError("Обнаружена повреждённая запись в blocked.json.")
                 continue
             rule = BlockRule(
                 name=str(raw["name"]),
@@ -127,13 +173,16 @@ class BackendService:
                 mode="kill_on_launch" if raw.get("mode") == "kill_on_launch" else "permanent",
                 exe_path=str(raw.get("exe_path") or ""),
             )
-            rules[self.rule_key(rule.name, rule.exe_path)] = rule
+            key = self.rule_key(rule.name, rule.exe_path)
+            if strict and key in rules:
+                raise ValueError("Обнаружены повторяющиеся правила в blocked.json.")
+            rules[key] = rule
         return rules
 
     def _save_rules(self, rules: dict[str, BlockRule]) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = [asdict(rule) for rule in sorted(rules.values(), key=lambda item: item.name.lower())]
-        self.rules_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(self.rules_path, payload)
 
     def list_rules(self) -> list[dict[str, Any]]:
         descriptions_path = self.data_dir / "descriptions.json"
@@ -150,9 +199,20 @@ class BackendService:
         rules = self._load_rules()
         descriptions_path = self.data_dir / "descriptions.json"
         processes: list[dict[str, Any]] = []
-        for process in psutil.process_iter(["pid", "name", "exe", "status", "cpu_percent", "memory_info"]):
+        # process_iter primes the non-blocking CPU measurement for every PID.
+        # Share a single sampling interval across the entire table.
+        rows = list(psutil.process_iter(["pid", "name", "exe", "status", "cpu_percent", "memory_info"]))
+        if rows:
+            time.sleep(0.15)
+        for process in rows:
             try:
                 info = process.info
+                cpu = info.get("cpu_percent")
+                if cpu is not None and hasattr(process, "cpu_percent"):
+                    try:
+                        cpu = process.cpu_percent()
+                    except (psutil.AccessDenied, OSError):
+                        cpu = None
                 name = str(info.get("name") or "")
                 exe_path = str(info.get("exe") or "")
                 exact_rule = rules.get(self.rule_key(name, exe_path))
@@ -166,7 +226,7 @@ class BackendService:
                         "name": name or "System process",
                         "exe": exe_path,
                         "status": str(info.get("status") or ""),
-                        "cpu_percent": round(float(info.get("cpu_percent") or 0), 1),
+                        "cpu_percent": round(float(cpu or 0), 1),
                         "memory_mb": round((memory.rss / 1024 / 1024) if memory else 0, 1),
                         "is_blocked": bool(rule and rule.enabled) and not is_vera,
                         # The frontend needs the policy to distinguish the two
@@ -174,7 +234,7 @@ class BackendService:
                         "block_mode": rule.mode if rule and rule.enabled and not is_vera else "",
                         # Reuse the matching rule key when a user changes its
                         # mode.  This preserves migrated name-only rules.
-                        "block_rule_exe_path": rule.exe_path if rule and rule.enabled and not is_vera else "",
+                        "block_rule_exe_path": rule.exe_path if rule and not is_vera else None,
                         # Signature verification is deferred until this row is visible in the UI.
                         "security_status": "verified" if is_vera else "unchecked",
                         "description": VERA_DESCRIPTION if is_vera else description.get("description", ""),
@@ -214,6 +274,9 @@ class BackendService:
         self._ensure_not_vera_process(clean_name, exe_path)
         rules = self._load_rules()
         key = self.rule_key(clean_name, exe_path)
+        if key not in rules and self.rule_key(clean_name) in rules:
+            # Older clients send the process path even for name-only rules.
+            key = self.rule_key(clean_name)
         rule = rules.get(key) or BlockRule(name=clean_name, exe_path=str(exe_path or ""))
         rule.enabled = True
         rule.mode = "kill_on_launch" if mode == "kill_on_launch" else "permanent"
@@ -291,8 +354,7 @@ class BackendService:
                 continue
         if killed:
             self._save_rules(rules)
-        self.session_kills += killed
-        return {"terminated": killed, "session_terminated": self.session_kills}
+        return {"terminated": killed, "session_terminated": self._session_total(killed)}
 
     def statistics(self) -> dict[str, int]:
         return self._statistics_for(self.list_processes())
@@ -300,7 +362,7 @@ class BackendService:
     def _statistics_for(self, processes: list[dict[str, Any]]) -> dict[str, int]:
         """Build dashboard metrics from an already-collected process snapshot."""
         rules = self._load_rules().values()
-        return {"total_processes": len(processes), "active_rules": sum(1 for x in rules if x.enabled), "active_blocked_processes": sum(1 for x in processes if x["is_blocked"]), "session_terminated": self.session_kills}
+        return {"total_processes": len(processes), "active_rules": sum(1 for x in rules if x.enabled), "active_blocked_processes": sum(1 for x in processes if x["is_blocked"]), "session_terminated": self._session_total()}
 
     def process_snapshot(self) -> dict[str, Any]:
         """Collect the process table and its metrics in one expensive scan."""
@@ -317,6 +379,14 @@ class BackendService:
         return {"provider": selected, "model": str(result.get("model") or ""), "status": "ok"}
 
     def handle(self, request: dict[str, Any]) -> dict[str, Any]:
+        action = request.get("action", "")
+        if action.startswith("presets."):
+            return {"ok": True, "data": Presets(self).handle(request)}
+        if action in MUTATIONS and (self.data_dir / "presets.json").exists():
+            return Presets(self).track(request, self._handle)
+        return self._handle(request)
+
+    def _handle(self, request: dict[str, Any]) -> dict[str, Any]:
         action = request.get("action")
         if action == "health":
             return {"ok": True, "data": {"service": "vera-backend", "version": 1}}
@@ -354,7 +424,7 @@ class BackendService:
             # scanning and external-IP lookup at the same time.
             return {"ok": True, "data": {"connections": list_connections(), "public_ip": public_ip()}}
         if action == "firewall.list":
-            return {"ok": True, "data": self.firewall.list()}
+            return {"ok": True, "data": self.firewall.refresh()}
         if action == "firewall.create":
             self._ensure_not_vera_firewall_target(dict(request.get("values") or {}))
             return {"ok": True, "data": self.firewall.create(dict(request.get("values") or {}))}
@@ -362,9 +432,10 @@ class BackendService:
             self._ensure_not_vera_firewall_target(dict(request.get("values") or {}))
             return {"ok": True, "data": self.firewall.update(str(request.get("id") or ""), dict(request.get("values") or {}))}
         if action == "firewall.toggle":
-            firewall_rule = next((rule for rule in self.firewall.list() if str(rule.get("id")) == str(request.get("id") or "")), None)
-            if firewall_rule:
-                self._ensure_not_vera_firewall_target(firewall_rule)
+            firewall_rule = next((rule for rule in self.firewall.refresh() if rule["id"] == request.get("id")), None)
+            if not firewall_rule:
+                raise ValueError("Правило Firewall не найдено в Windows.")
+            self._ensure_not_vera_firewall_target(firewall_rule)
             return {"ok": True, "data": self.firewall.toggle(str(request.get("id") or ""))}
         if action == "firewall.delete":
             return {"ok": True, "data": self.firewall.delete(str(request.get("id") or ""))}
@@ -397,11 +468,12 @@ def main() -> int:
     except AttributeError:
         pass
     parser = argparse.ArgumentParser(description="V.E.R.A. Tauri backend")
-    parser.add_argument("--request", required=True, help="One JSON request")
+    parser.add_argument("--request", required=True, help="One JSON request, or - for UTF-8 stdin")
     args = parser.parse_args()
     try:
-        response = BackendService().handle(json.loads(args.request))
-    except (ValueError, TypeError, json.JSONDecodeError, PermissionError, RuntimeError) as exc:
+        body = sys.stdin.buffer.read().decode("utf-8") if args.request == "-" else args.request
+        response = BackendService().handle(json.loads(body))
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
         response = {"ok": False, "error": str(exc)}
     print(json.dumps(response, ensure_ascii=False), flush=True)
     return 0

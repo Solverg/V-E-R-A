@@ -1,4 +1,5 @@
 import { invoke, isTauri as isTauriRuntime } from "@tauri-apps/api/core";
+import { previewBackend } from "./demo-presets.js";
 
 const demoProcesses = [
   { pid: 1004, name: "vera-desktop.exe", cpu_percent: 0.8, memory_mb: 112.4, status: "running", is_blocked: false, block_mode: "", security_status: "verified", is_vera_process: true, exe: "C:\\Program Files\\V.E.R.A.\\vera-desktop.exe", description: "V.E.R.A. — доверенный компонент приложения, который обеспечивает защиту и управление процессами.", description_status: "verified" },
@@ -21,7 +22,7 @@ function syncDemoProcessRule(rule, enabled) {
     if (demoRuleKey(process.name, process.exe) !== demoRuleKey(rule.name, rule.exe_path)) return;
     process.is_blocked = enabled;
     process.block_mode = enabled ? rule.mode : "";
-    process.block_rule_exe_path = enabled ? rule.exe_path : "";
+    process.block_rule_exe_path = enabled ? rule.exe_path : null;
   });
 }
 
@@ -115,19 +116,49 @@ async function requestDemo(action, payload = {}) {
   }
   if (action === "firewall.toggle") { demoFirewallRules = demoFirewallRules.map(rule => rule.id === payload.id ? { ...rule, enabled: !rule.enabled } : rule); return { ok: true, data: demoFirewallRules.find(rule => rule.id === payload.id) }; }
   if (action === "firewall.delete") { demoFirewallRules = demoFirewallRules.filter(rule => rule.id !== payload.id); return { ok: true, data: true }; }
-  if (action === "startup.list") return { ok: true, data: [
-    { name: "OneDrive", source: "HKCU", target_path: "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe", status: "active", raw_key: "OneDrive", needs_admin: false },
-    { name: "Game Launcher", source: "FOLDER_USER", target_path: "C:\\Apps\\Game Launcher\\launcher.exe", status: "paused", raw_key: "C:\\Startup\\Game Launcher.lnk.disabled", needs_admin: false },
-    { name: "System maintenance", source: "TASK_SCHEDULER", target_path: "C:\\Windows\\System32\\maintenance.exe", status: "active", raw_key: "\\System maintenance", needs_admin: true },
-  ] };
-  if (action === "settings.get" || action === "settings.set") return { ok: true, data: { provider: "gemini", gemini_model: "gemini-3.1-flash-preview", scan_interval_sec: 30, monitoring_enabled: false, autostart: false, minimize_to_tray: true, show_notifications: true, auto_download_updates: true, pending_update_version: "" } };
+  if (action === "startup.list") return { ok: true, data: demoStartup };
+  if (action === "settings.get" || action === "settings.set") {
+    for(const k of Object.keys(demoSettings))if(k in (payload.values||{}))demoSettings[k]=payload.values[k];
+    return {ok:true,data:{...demoSettings}};
+  }
   if (action === "process.describe") return { ok: true, data: { description: "Описание доступно в Tauri-приложении.", status: "unknown" } };
   if (action === "assistant.chat") return { ok: true, data: { text: "AI-доступен в Tauri-приложении после настройки ключа.", model: "preview" } };
   return { ok: true, data: true };
 }
 
+let demoStartup = [
+    { name: "OneDrive", source: "HKCU", target_path: "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe", status: "active", raw_key: "OneDrive", needs_admin: false },
+    { name: "Game Launcher", source: "FOLDER_USER", target_path: "C:\\Apps\\Game Launcher\\launcher.exe", status: "paused", raw_key: "C:\\Startup\\Game Launcher.lnk.disabled", needs_admin: false },
+    { name: "System maintenance", source: "TASK_SCHEDULER", target_path: "C:\\Windows\\System32\\maintenance.exe", status: "active", raw_key: "\\System maintenance", needs_admin: true },
+];
+const demoSettings = { provider:"gemini", gemini_model:"gemini-3.1-flash-preview",scan_interval_sec:30,monitoring_enabled:false,autostart:false,minimize_to_tray:true,show_notifications:true,auto_download_updates:true,pending_update_version:"" };
+let preview;
+function initPreview(){
+  return previewBackend({
+    permanent:demoBlockRules.filter(r=>r.mode==="permanent"),
+    kill_on_launch:demoBlockRules.filter(r=>r.mode==="kill_on_launch"),
+    firewall:structuredClone(demoFirewallRules),
+    startup:demoStartup.map(r=>({id:r.raw_key,name:r.name,source:r.source,enabled:r.status==="active"})),
+    monitoring:{monitoring_enabled:false,scan_interval_sec:30,show_notifications:true}
+  },current=>{
+    demoBlockRules.forEach(rule=>syncDemoProcessRule(rule,false));
+    demoBlockRules=["permanent","kill_on_launch"].flatMap(mode=>current[mode].map(r=>({...r,mode})));
+    demoBlockRules.forEach(rule=>syncDemoProcessRule(rule,rule.enabled));
+    demoFirewallRules=structuredClone(current.firewall);
+    demoStartup=demoStartup.map(row=>({...row,status:current.startup.find(r=>r.id===row.raw_key)?.enabled?"active":"paused"}));
+    Object.assign(demoSettings,current.monitoring);
+  });
+}
+
 export async function backendRequest(action, payload = {}) {
-  if (!isTauri()) return requestDemo(action, payload);
+  if (!isTauri()) {
+    preview??=initPreview();
+    if(action.startsWith("presets."))return {ok:true,data:preview.presets(action,payload)};
+    const response=await requestDemo(action,payload);
+    if(/^(rules|firewall|startup|settings)\.(create|upsert|toggle|set|delete|update)$/.test(action))
+      preview.record(action,response.data,demoBlockRules,demoFirewallRules,payload);
+    return response;
+  }
   const request = JSON.stringify({ action, ...payload });
   const result = await invoke("backend_request", { request });
   const response = JSON.parse(result);

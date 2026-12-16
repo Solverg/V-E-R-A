@@ -1,6 +1,7 @@
 use std::{
+    io::Write,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex},
     thread,
     time::Duration,
@@ -11,7 +12,8 @@ use std::os::windows::process::CommandExt;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 const SIDECAR_DIRECTORY: &str = "binaries/vera-backend-x86_64-pc-windows-msvc";
 const SIDECAR_EXECUTABLE: &str = "vera-backend-x86_64-pc-windows-msvc.exe";
@@ -51,7 +53,46 @@ fn sidecar_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 #[derive(Default)]
-struct MonitorState { enabled: AtomicBool, interval: AtomicU64 }
+struct MonitorState {
+    enabled: AtomicBool,
+    interval: AtomicU64,
+    launch_due: AtomicBool,
+    show_notifications: AtomicBool,
+    exit_on_close: AtomicBool,
+}
+
+impl MonitorState {
+    fn apply_settings(&self, config: &serde_json::Value) -> Result<(), String> {
+        self.configure(
+            config["monitoring_enabled"].as_bool().ok_or("Нет состояния мониторинга")?,
+            config["scan_interval_sec"].as_u64().ok_or("Нет интервала проверки")?,
+        )?;
+        if let Some(enabled) = config["show_notifications"].as_bool() {
+            self.show_notifications.store(enabled, Ordering::Release);
+        }
+        // Tray behavior is global and absent from a preset's monitoring fields.
+        if let Some(minimize) = config["minimize_to_tray"].as_bool() {
+            self.exit_on_close.store(!minimize, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn notification(&self, terminated: u64) -> Option<String> {
+        (terminated > 0 && self.show_notifications.load(Ordering::Acquire))
+            .then(|| format!("Автоматически завершено процессов: {terminated}."))
+    }
+
+    fn configure(&self, enabled: bool, seconds: u64) -> Result<(), String> {
+        if !SCAN_INTERVALS.contains(&seconds) {
+            return Err("Выберите один из доступных интервалов проверки: 30 сек., 1, 3, 5 или 10 мин.".into());
+        }
+        self.interval.store(seconds, Ordering::Release);
+        if !self.enabled.swap(enabled, Ordering::AcqRel) && enabled {
+            self.launch_due.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
 
 /// Serializes scans that enumerate the entire process/socket table.  Sidecars
 /// are short-lived by design, so allowing a refresh and monitor pass to start
@@ -71,15 +112,20 @@ fn backend_request_impl(app: &AppHandle, request: &str) -> Result<String, String
     let executable = sidecar_path(app)?;
     let app_executable = std::env::current_exe().ok();
     let mut command = Command::new(executable);
-    command.args(["--request", request]);
+    // Multiple categories may exceed the Windows command-line limit.
+    command.args(["--request", "-"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // The sidecar communicates through redirected standard streams, so it
     // does not need a visible console window when V.E.R.A. is launched from
     // Explorer or the Start menu.
     #[cfg(target_os = "windows")]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     if let Some(path) = app_executable { command.env("VERA_APP_EXE", path); }
-    let output = command.output()
+    let mut child = command.spawn()
         .map_err(|error| format!("Не удалось запустить sidecar: {error}"))?;
+    let written = child.stdin.take().ok_or("Нет канала для запроса")?.write_all(request.as_bytes());
+    let output = child.wait_with_output().map_err(|error| error.to_string())?;
+    written.map_err(|error| format!("Не удалось передать запрос: {error}"))?;
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
         let details = if stderr.is_empty() { "без диагностического сообщения" } else { &stderr };
@@ -108,6 +154,13 @@ fn enforce_processes(app: &AppHandle, launch_cycle: bool) -> Result<(), String> 
     let payload: serde_json::Value = serde_json::from_str(&response)
         .map_err(|_| "Sidecar вернул некорректный JSON.".to_string())?;
     if payload.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        let count = payload["data"]["terminated"].as_u64().unwrap_or(0);
+        if let Some(body) = app.state::<MonitorState>().notification(count) {
+            // A failed notification must never repeat a launch-only pass.
+            if let Err(error) = app.notification().builder().title("V.E.R.A.").body(body).show() {
+                eprintln!("Не удалось показать уведомление: {error}");
+            }
+        }
         Ok(())
     } else {
         Err(payload
@@ -120,7 +173,42 @@ fn enforce_processes(app: &AppHandle, launch_cycle: bool) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{enforcement_request, SCAN_INTERVALS};
+    use super::{enforcement_request, MonitorState, Ordering, SCAN_INTERVALS};
+
+    #[test]
+    fn preset_notification_changes_leave_tray_preference_alone() {
+        let state = MonitorState::default();
+        let mut config = serde_json::json!({
+            "monitoring_enabled": true, "scan_interval_sec": 30,
+            "show_notifications": true, "minimize_to_tray": false
+        });
+        assert!(!state.exit_on_close.load(Ordering::Acquire));
+        state.apply_settings(&config).unwrap();
+        assert!(state.exit_on_close.load(Ordering::Acquire));
+        assert!(state.notification(0).is_none());
+        assert!(state.notification(2).unwrap().contains('2'));
+        config.as_object_mut().unwrap().remove("minimize_to_tray");
+        config["show_notifications"] = false.into();
+        state.apply_settings(&config).unwrap();
+        assert!(state.notification(1).is_none());
+        assert!(state.exit_on_close.load(Ordering::Acquire));
+        config["minimize_to_tray"] = true.into();
+        state.apply_settings(&config).unwrap();
+        assert!(!state.exit_on_close.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn presets_do_not_repeat_a_completed_launch_cycle() {
+        let state = MonitorState::default();
+        state.configure(true, 30).unwrap();
+        assert!(state.launch_due.swap(false, Ordering::AcqRel));
+        state.configure(true, 180).unwrap();
+        assert!(!state.launch_due.load(Ordering::Acquire));
+        assert_eq!(state.interval.load(Ordering::Acquire), 180);
+        state.configure(false, 60).unwrap();
+        state.configure(true, 60).unwrap();
+        assert!(state.launch_due.load(Ordering::Acquire));
+    }
 
     #[test]
     fn enforcement_requests_are_valid_json() {
@@ -139,22 +227,28 @@ mod tests {
 }
 
 #[tauri::command]
-fn backend_request(app: AppHandle, gate: State<BackendWorkGate>, request: String) -> Result<String, String> {
-    let is_scan = request.contains("\"action\":\"processes.") || request.contains("\"action\":\"network.");
-    if is_scan {
+async fn backend_request(app: AppHandle, request: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let message: serde_json::Value = serde_json::from_str(&request).map_err(|e| e.to_string())?;
+        let action = message["action"].as_str().ok_or("Нет команды")?;
+        if action.starts_with("assistant.") || matches!(action,
+            "settings.test_provider" | "process.describe" | "processes.icons" |
+            "processes.verify_signatures" | "network.public_ip") {
+            return backend_request_impl(&app, &request);
+        }
+        // Serialize profile transitions, ordinary edits and the background monitor.
+        let gate = app.state::<BackendWorkGate>();
         let _guard = gate.0.lock().map_err(|_| "Очередь backend-а недоступна.")?;
-        backend_request_impl(&app, &request)
-    } else {
-        backend_request_impl(&app, &request)
-    }
-}
-
-#[tauri::command]
-fn monitor_configure(state: State<MonitorState>, enabled: bool, interval_seconds: u64) -> Result<(), String> {
-    if !SCAN_INTERVALS.contains(&interval_seconds) {
-        return Err("Выберите один из доступных интервалов проверки: 30 сек., 1, 3, 5 или 10 мин.".into());
-    }
-    state.interval.store(interval_seconds, Ordering::Release); state.enabled.store(enabled, Ordering::Release); Ok(())
+        let result = backend_request_impl(&app, &request)?;
+        if matches!(action, "presets.apply" | "presets.recover" | "settings.get" | "settings.set") {
+            let reply: serde_json::Value = serde_json::from_str(&result).map_err(|e| e.to_string())?;
+            if reply["ok"] == true {
+                let config = if action.starts_with("settings.") { &reply["data"] } else { &reply["data"]["monitoring"] };
+                app.state::<MonitorState>().apply_settings(config)?;
+            }
+        }
+        Ok(result)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -170,6 +264,7 @@ fn open_process_location(path: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
         // Windows can start the app from the shortcut while an autostarted
         // copy is already hidden in the notification area.  Accept the new
@@ -179,7 +274,7 @@ pub fn run() {
             show_main_window(app);
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(MonitorState { enabled: AtomicBool::new(false), interval: AtomicU64::new(DEFAULT_SCAN_INTERVAL_SECONDS) })
+        .manage(MonitorState::default())
         .manage(BackendWorkGate::default())
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Открыть V.E.R.A.", true, None::<&str>)?;
@@ -221,13 +316,13 @@ pub fn run() {
                 show_main_window(app.handle());
             }
             thread::spawn(move || {
-                let mut first = true;
                 let mut elapsed = 0;
                 loop {
                     thread::sleep(Duration::from_secs(1));
+                    let gate = handle.state::<BackendWorkGate>();
+                    let Ok(_guard) = gate.0.lock() else { continue };
                     let state = handle.state::<MonitorState>();
                     if !state.enabled.load(Ordering::Acquire) {
-                        first = true;
                         elapsed = 0;
                         continue;
                     }
@@ -237,18 +332,16 @@ pub fn run() {
                     // rules.  A failed pass keeps `first` true and retries on
                     // the next tick, instead of losing the launch-only pass.
                     let interval = state.interval.load(Ordering::Acquire).max(DEFAULT_SCAN_INTERVAL_SECONDS);
+                    let first = state.launch_due.load(Ordering::Acquire);
                     elapsed += 1;
                     if first || elapsed >= interval {
-                        let gate = handle.state::<BackendWorkGate>();
-                        if let Ok(_guard) = gate.0.lock() {
-                            match enforce_processes(&handle, first) {
-                                Ok(()) => {
-                                    first = false;
-                                    elapsed = 0;
-                                }
-                                Err(error) => eprintln!("Не удалось применить правила процессов: {error}"),
+                        match enforce_processes(&handle, first) {
+                            Ok(()) => {
+                                state.launch_due.store(false, Ordering::Release);
+                                elapsed = 0;
                             }
-                        };
+                            Err(error) => eprintln!("Не удалось применить правила процессов: {error}"),
+                        }
                     }
                 }
             });
@@ -257,12 +350,16 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
+                    if window.state::<MonitorState>().exit_on_close.load(Ordering::Acquire) {
+                        window.app_handle().exit(0);
+                    } else {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_request, monitor_configure, open_process_location])
+        .invoke_handler(tauri::generate_handler![backend_request, open_process_location])
         .run(tauri::generate_context!())
         .expect("failed to run V.E.R.A. desktop shell");
 }

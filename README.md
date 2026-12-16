@@ -21,12 +21,18 @@ managing process, firewall, network, and startup controls.
   protocol, local and remote ports, remote IP addresses, and network profile.
 - Lists and pauses/resumes startup entries from Run keys, Startup folders, and
   LogonTrigger tasks.
+- Saves [personal presets](docs/presets.md) for any combination of permanent
+  rules, Kill-on-Launch, Firewall, startup entries and monitoring. Switching
+  shows a preview and leaves omitted categories unchanged. The active preset
+  and original settings survive restarts in %USERPROFILE%\.vera\presets.json.
 - Optionally connects to Gemini or Groq for chat and cached process
   descriptions. Provider keys are stored with Windows DPAPI.
-- Supports app autostart and system-tray operation. Closing the main window
-  hides V.E.R.A. to the notification area while monitoring continues in the
-  background. Left-click the tray icon or use **Open V.E.R.A.** to restore the
-  window; use **Exit** to stop it completely.
+- Supports app autostart and system-tray operation. By default, closing the
+  window hides V.E.R.A. while monitoring continues in the background. Disable
+  **Сворачивать в трей** to exit on close. Left-click the tray icon or use
+  **Open V.E.R.A.** to restore the window. **Exit** stops the app completely.
+  When notifications are enabled, Windows receives one notification for each
+  monitoring pass that closed at least one process.
 
 The interface copy is in Russian. See [the copy guide](docs/localization.md)
 for terminology rules.
@@ -95,13 +101,26 @@ script, for example:
 
 ```powershell
 # Backend tests, from the repository root.
-& .\.python\runtime\python.exe -m unittest tests.test_backend_service
+& .\.python\runtime\python.exe -m unittest discover -s tests
 
 # Frontend production build, from desktop/.
 npm run build
 
+# Rust tests, from desktop/.
+cargo test --manifest-path src-tauri/Cargo.toml --lib --release --locked
+
 # Create the NSIS installer, from desktop/.
 npm run tauri -- build
+```
+
+To check UI regressions, start `npm run frontend:dev` in `desktop/`. In another
+terminal at the repository root, run the following in a fresh browser session
+with the sample data.
+
+```powershell
+npx --yes --package @playwright/cli playwright-cli -s=vera-tests open http://127.0.0.1:1420/ --browser=msedge
+npx --yes --package @playwright/cli playwright-cli -s=vera-tests run-code --filename=tests/ui_regressions.cjs
+npx --yes --package @playwright/cli playwright-cli -s=vera-tests close
 ```
 
 The generated Python sidecar is placed in
@@ -119,6 +138,7 @@ desktop/                 Tauri frontend and Rust shell
 docs/                    Product, migration, and release documentation
 scripts/build-tauri-backend.ps1
 tests/test_backend_service.py
+tests/test_presets.py
 requirements.txt         Backend runtime dependency
 requirements-build.txt   Packaging dependency set
 ```

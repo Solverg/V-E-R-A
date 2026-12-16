@@ -12,6 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from backend.storage import write_json
+
 
 RULE_PREFIX = "V.E.R.A. Firewall"
 PROTOCOLS = {"any", "tcp", "udp"}
@@ -49,7 +51,7 @@ class FirewallManager:
     def _save(self, rules: dict[str, dict[str, Any]]) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         payload = sorted(rules.values(), key=lambda item: (str(item.get("label", "")).lower(), str(item["id"])))
-        self.path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(self.path, payload)
 
     @staticmethod
     def _netsh_encoding() -> str:
@@ -197,6 +199,16 @@ class FirewallManager:
     def list(self) -> list[dict[str, Any]]:
         return list(self._load().values())
 
+    def refresh(self) -> list[dict[str, Any]]:
+        """Show live Windows values and keep subsequent edits based on them."""
+        owned = self._load()
+        current = {rule["id"]: rule for rule in self.observed()}
+        # A missing rule is not an instruction to delete ownership metadata.
+        # Only show confirmed entries, even when a preset required no writes.
+        if any(owned.get(key) != row for key, row in current.items()):
+            self._save({**owned, **current})
+        return sorted(current.values(), key=lambda r: (r["label"].lower(), r["id"]))
+
     @staticmethod
     def _signature(record: dict[str, Any]) -> tuple[str, ...]:
         """Fields that make a Firewall rule meaningfully identical."""
@@ -329,3 +341,76 @@ class FirewallManager:
         updated_rules = {key: value for key, value in rules.items() if key != str(rule_id)}
         self._save_or_rollback(updated_rules, lambda: self._add_rule(record), "удаление")
         return True
+
+    def observed(self) -> list[dict[str, Any]]:
+        """Read back only named rules that are also in the local ownership index."""
+        local = self._load()
+        if not local:
+            return []
+        # The script is constant. Never interpolate paths, names or preset data.
+        script = """
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
+$rules = (New-Object -ComObject HNetCfg.FwPolicy2).Rules
+@($rules | Where-Object { $_.Name -like 'V.E.R.A. Firewall #*' } |
+    Select-Object Name,ApplicationName,Enabled,Action,Direction,Profiles,Protocol,LocalPorts,RemotePorts,RemoteAddresses) |
+    ConvertTo-Json -Compress
+"""
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, encoding="utf-8", errors="replace", timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True,
+            )
+            records = json.loads(result.stdout.strip() or "[]")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Не удалось сверить правила V.E.R.A. с Windows Firewall.") from exc
+        names = {r["system_name"]: r for r in local.values()}
+        found = {}
+        for observed in records if isinstance(records, list) else [records]:
+            name = observed["Name"]
+            if name not in names:
+                continue
+            if name in found:
+                raise ValueError("В Windows Firewall найдены дубли правила " + name)
+            record = dict(names[name])
+            try:
+                if name != f"{RULE_PREFIX} #{record['id']}":
+                    raise ValueError("Некорректный идентификатор.")
+                record.update(
+                    program=observed["ApplicationName"], enabled=bool(observed["Enabled"]),
+                    action={0: "block", 1: "allow"}[observed["Action"]],
+                    direction={1: "inbound", 2: "outbound"}[observed["Direction"]],
+                    profile={1: "domain", 2: "private", 4: "public", 7: "any", 2147483647: "any"}[observed["Profiles"]],
+                    protocol={6: "tcp", 17: "udp", 256: "any"}[observed["Protocol"]],
+                )
+                for field, key in (("local_port", "LocalPorts"), ("remote_port", "RemotePorts")):
+                    ports = observed[key] or "*"
+                    record[field] = self._ports("any" if ports == "*" else ports)
+                addrs = observed["RemoteAddresses"] or "*"
+                if addrs != "*":
+                    parts = [ipaddress.ip_network(a, strict=False) for a in addrs.split(",")]
+                    if any(net.num_addresses != 1 for net in parts):
+                        raise ValueError("Диапазон адресов изменён вне приложения.")
+                    record["remote_ip"] = ",".join(str(net.network_address) for net in parts)
+                else:
+                    record["remote_ip"] = "any"
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(f"Проверьте параметры правила «{record['label']}» в Windows Firewall.") from exc
+            found[name] = record
+        return list(found.values())
+
+    def set_snapshot(self, snapshot: dict, previous: dict) -> None:
+        """Restore parameters and enabled state with one validated, owned operation."""
+        rules = self._load()
+        rule_id = snapshot["id"]
+        owned = rules.get(rule_id)
+        if not owned or owned["system_name"] != f"{RULE_PREFIX} #{rule_id}":
+            raise ValueError("Правило V.E.R.A. больше не существует.")
+        record = self._record(snapshot, rule_id, owned["system_name"])
+        record["enabled"] = snapshot["enabled"]
+        if any(k != rule_id and self._signature(r) == self._signature(record) for k, r in rules.items()):
+            raise ValueError(f"Похожее правило Firewall уже есть: {record['label']}.")
+        self._set_rule(record)
+        rules[rule_id] = record
+        self._save_or_rollback(rules, lambda: self._set_rule(previous), "применение пресета")

@@ -30,7 +30,8 @@ try {
     & $Python --version
     & $Python -m pip check
     Write-Host "Running V.E.R.A. backend tests..."
-    & $Python -m unittest tests.test_backend_service
+    & $Python -m unittest discover -s tests
+    if ($LASTEXITCODE -ne 0) { throw "Backend tests failed." }
     & $Python -m compileall -q backend
     & $Python -c "import backend.service, backend.signature_verifier; print('imports:ok')"
 }

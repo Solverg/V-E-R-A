@@ -1,6 +1,6 @@
 [package]
 name = "vera-desktop"
-version = "0.4.10"
+version = "0.4.11"
 description = "V.E.R.A. desktop shell"
 authors = ["V.E.R.A. contributors"]
 license = "PolyForm-Noncommercial-1.0.0"
@@ -17,6 +17,7 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2.8.2"
+tauri-plugin-notification = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
 

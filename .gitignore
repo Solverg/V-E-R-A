@@ -25,6 +25,7 @@ __pycache__/
 .kristina_helper/
 settings.json
 blocked.json
+presets.json
 descriptions.json
 
 # Test, type-check, and coverage output

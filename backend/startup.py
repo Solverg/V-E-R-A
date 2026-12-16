@@ -1,6 +1,6 @@
 """Safe Windows Startup inventory and pause/resume implementation."""
 from __future__ import annotations
-import ctypes, os, subprocess, sys, xml.etree.ElementTree as ET
+import ctypes, os, re, subprocess, sys, xml.etree.ElementTree as ET
 from dataclasses import dataclass, asdict
 try: import winreg
 except ModuleNotFoundError: winreg=None
@@ -32,14 +32,16 @@ class StartupManager:
             except OSError:pass
         return out
     @classmethod
-    def _folder(cls,path,source):
+    def _folder(cls,path,source,resolve_shortcuts=True):
         out=[]
         try:names=os.listdir(path)
         except OSError:return out
         for name in names:
             lower=name.lower(); full=os.path.join(path,name)
             needs_admin=source=="FOLDER_SYSTEM" and not cls.is_admin()
-            if lower.endswith(".lnk"):out.append(StartupItem(name[:-4],cls._resolve_shortcut(full) or full,source,"active",full,needs_admin))
+            if lower.endswith(".lnk"):
+                target = cls._resolve_shortcut(full) if resolve_shortcuts else None
+                out.append(StartupItem(name[:-4],target or full,source,"active",full,needs_admin))
             elif lower.endswith(".lnk.disabled"):out.append(StartupItem(name[:-13],full,source,"paused",full,needs_admin))
         return out
     @staticmethod
@@ -48,11 +50,13 @@ class StartupManager:
         try:
             escaped=str(shortcut).replace("'","''")
             script=f"$shell=New-Object -ComObject WScript.Shell; $link=$shell.CreateShortcut('{escaped}'); [Console]::Out.Write($link.TargetPath)"
-            result=subprocess.run(["powershell","-NoProfile","-NonInteractive","-Command",script],capture_output=True,text=True,timeout=3,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            result=subprocess.run(["powershell","-NoProfile","-NonInteractive","-Command",script],capture_output=True,text=True,errors="replace",timeout=3,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             return result.stdout.strip() or ""
         except (OSError,subprocess.TimeoutExpired):return ""
     @classmethod
     def parse_schtasks_xml(cls, xml:str):
+        # /query /xml emits one declaration per task inside a <Tasks> wrapper.
+        xml = re.sub(r"<\?xml\b[^?]*\?>|<!--.*?-->", "", xml, flags=re.DOTALL)
         try:root=ET.fromstring(f"<root>{xml}</root>")
         except ET.ParseError:return []
         ns={"t":"http://schemas.microsoft.com/windows/2004/02/mit/task"}; out=[]; needs_admin=not cls.is_admin()
@@ -60,19 +64,20 @@ class StartupManager:
             if task.find(".//t:LogonTrigger",ns) is None:continue
             uri=(task.findtext(".//t:RegistrationInfo/t:URI",default="",namespaces=ns) or "").strip(); command=(task.findtext(".//t:Actions/t:Exec/t:Command",default="",namespaces=ns) or "").strip()
             if not command:continue
-            name=uri.rsplit("\\",1)[-1] or "Unknown Task"
+            if not uri:continue
+            name=uri.rsplit("\\",1)[-1]
             if name in cls.SELF:continue
-            enabled=(task.findtext(".//t:Settings/t:Enabled",default="false",namespaces=ns) or "").lower()=="true"
+            enabled=(task.findtext(".//t:Settings/t:Enabled",default="true",namespaces=ns) or "").lower()=="true"
             out.append(StartupItem(name,command,"TASK_SCHEDULER","active" if enabled else "paused",uri or name,needs_admin))
         return out
     @classmethod
-    def list(cls):
+    def list(cls, *, resolve_shortcuts=True):
         user=os.path.join(os.environ.get("APPDATA",""),r"Microsoft\Windows\Start Menu\Programs\Startup"); system=os.path.join(os.environ.get("PROGRAMDATA",""),r"Microsoft\Windows\Start Menu\Programs\Startup")
         items=cls._registry(getattr(winreg,"HKEY_CURRENT_USER",None),"HKCU") if winreg else []
         if winreg:items+=cls._registry(winreg.HKEY_LOCAL_MACHINE,"HKLM")
-        items+=cls._folder(user,"FOLDER_USER")+cls._folder(system,"FOLDER_SYSTEM")
+        items+=cls._folder(user,"FOLDER_USER",resolve_shortcuts)+cls._folder(system,"FOLDER_SYSTEM",resolve_shortcuts)
         try:
-            result=subprocess.run(["schtasks","/query","/fo","XML","/v"],capture_output=True,text=True,timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            result=subprocess.run(["schtasks","/query","/xml"],capture_output=True,text=True,encoding="oem" if os.name=="nt" else "utf-8",errors="replace",timeout=15,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             if result.returncode==0:items+=cls.parse_schtasks_xml(result.stdout)
         except (OSError,subprocess.TimeoutExpired):pass
         return [asdict(x) for x in sorted(items,key=lambda x:(x.name.lower(),x.source,x.status))]
@@ -82,7 +87,7 @@ class StartupManager:
         if source not in {"HKCU","HKLM","FOLDER_USER","FOLDER_SYSTEM","TASK_SCHEDULER"} or not raw:raise ValueError("Некорректная запись автозапуска.")
         if (source in {"HKLM","FOLDER_SYSTEM","TASK_SCHEDULER"}) and not cls.is_admin():raise PermissionError("Access Denied: для системной записи требуются права администратора.")
         if source=="TASK_SCHEDULER":
-            result=subprocess.run(["schtasks","/change","/tn",raw,"/DISABLE" if status=="active" else "/ENABLE"],capture_output=True,text=True,timeout=10,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            result=subprocess.run(["schtasks","/change","/tn",raw,"/DISABLE" if status=="active" else "/ENABLE"],capture_output=True,text=True,encoding="oem" if os.name=="nt" else "utf-8",errors="replace",timeout=10,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             if result.returncode:return_error=result.stderr.strip() or "Не удалось изменить задачу"; raise ValueError(return_error)
             return {"status":"paused" if status=="active" else "active"}
         if source.startswith("FOLDER"):
@@ -92,13 +97,13 @@ class StartupManager:
         if not winreg:raise ValueError("Реестр Windows недоступен.")
         hive=winreg.HKEY_LOCAL_MACHINE if source=="HKLM" else winreg.HKEY_CURRENT_USER
         if status=="active":
-            with winreg.OpenKey(hive,cls.RUN_KEY,0,winreg.KEY_READ) as key:value,_=winreg.QueryValueEx(key,raw)
-            with winreg.CreateKey(hive,cls.BACKUP) as key:winreg.SetValueEx(key,raw,0,winreg.REG_SZ,value)
+            with winreg.OpenKey(hive,cls.RUN_KEY,0,winreg.KEY_READ) as key:value,kind=winreg.QueryValueEx(key,raw)
+            with winreg.CreateKey(hive,cls.BACKUP) as key:winreg.SetValueEx(key,raw,0,kind,value)
             with winreg.OpenKey(hive,cls.RUN_KEY,0,winreg.KEY_SET_VALUE) as key:winreg.DeleteValue(key,raw)
         else:
             backup_key=str(item.get("backup_key") or cls.BACKUP)
-            with winreg.OpenKey(hive,backup_key,0,winreg.KEY_READ) as key:value,_=winreg.QueryValueEx(key,raw)
-            with winreg.OpenKey(hive,cls.RUN_KEY,0,winreg.KEY_SET_VALUE) as key:winreg.SetValueEx(key,raw,0,winreg.REG_SZ,value)
+            with winreg.OpenKey(hive,backup_key,0,winreg.KEY_READ) as key:value,kind=winreg.QueryValueEx(key,raw)
+            with winreg.OpenKey(hive,cls.RUN_KEY,0,winreg.KEY_SET_VALUE) as key:winreg.SetValueEx(key,raw,0,kind,value)
             with winreg.OpenKey(hive,backup_key,0,winreg.KEY_SET_VALUE) as key:winreg.DeleteValue(key,raw)
         return {"status":"paused" if status=="active" else "active"}
     @classmethod
