@@ -1,0 +1,261 @@
+/* Floating GlassKit finish. Keep sizing, breakpoints and flow in the component styles. */
+:root {
+  --text: #f4f6ff;
+  --muted: #cfdbf7;
+  --accent: #bbb1ff;
+  --link: #d0c7ff;
+  --pane: #091733;
+  --card: #081a3d7a;
+  --inset: #06123266;
+  --control: #e5efff14;
+  --selected: #8d77ff50;
+  --edge: #c9d5ff4f;
+  --line: #d0ddff30;
+  --blocked: #ce345c38;
+  --blocked-edge: #ff94b365;
+}
+
+/* The browser preview has a plain canvas. Only the desktop shell can show
+   windows behind the app. Do not tint the gutters between the panes. */
+body { color: var(--text); }
+:root:not([data-desktop]) body { min-width: 0; overflow: auto; }
+:root[data-desktop], :root[data-desktop] body { background: transparent; }
+:root[data-desktop][data-blur] { --pane: #061531ae; }
+
+/* Only the outer panes sample the backdrop. Scrolling cards use a tint. */
+.glass {
+  background:
+    linear-gradient(160deg, #ffffff19, transparent 35%),
+    radial-gradient(ellipse at 7% 5%, #6544c04a, transparent 52%) fixed,
+    radial-gradient(ellipse at 93% 95%, #158eca3d, transparent 58%) fixed,
+    var(--pane);
+  backdrop-filter: none;
+  border-color: var(--edge);
+  border-top-color: #eff5ff9e;
+  box-shadow: 0 5px 12px -3px #0408294a, inset 0 1px 1px #ffffff2b, inset 0 0 20px #839aff26;
+}
+
+.topbar[data-tauri-drag-region], .brand[data-tauri-drag-region] {
+  user-select: none;
+}
+.topbar > :first-child { min-width: 0; }
+.topbar-actions { flex: none; }
+.window-controls {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding-left: 12px;
+  margin-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.window-controls button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color .14s, color .14s;
+}
+.window-controls svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.35; }
+.window-controls button:hover { color: white; background: #ffffff20; }
+.window-controls [data-window="close"]:hover { background: #c83255; }
+.window-controls button:active { opacity: .75; }
+@media (max-width: 1100px) {
+  .window-controls { padding-left: 7px; margin-left: 9px; }
+  .window-controls button { width: 30px; }
+}
+
+/* The caption shares the bottom surface, outside every scrolling region. */
+.workspace-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 20px;
+}
+.sidebar { padding-bottom: 0; border-radius: 20px; }
+.workspace-panel > footer, .sidebar-footer {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.sidebar-footer { margin-inline: -14px; padding-inline: 21px; }
+@media (max-width: 900px) {
+  .sidebar-footer { margin-inline: -10px; padding-inline: 17px; }
+}
+.workspace-panel > :first-child {
+  min-height: 0;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+}
+.workspace-panel > .heart-screen { background: transparent; box-shadow: none; }
+@media (max-height: 760px) {
+  .heart-copy { padding-block: 16px; }
+  .heart-actions, .heart-promise { margin-top: 16px; }
+}
+.workspace-panel > .empty-state { overflow: auto; }
+.process-grid:has(> .empty-state) { min-height: 100%; grid-template-columns: 1fr; }
+.rule-workspace:has(.empty-state) {
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+.rule-card-list > .empty-state { grid-column: 1 / -1; }
+.table-wrap table:has(td.empty) { height: 100%; }
+.table-wrap table:has(td.empty) thead { height: 1px; }
+.table-wrap td.empty { border-bottom: none; }
+.workspace-panel :is(.settings-section, .settings-intro, .guard-overview, .guard-list) {
+  background: var(--control);
+  border-color: var(--line);
+  box-shadow: inset 0 1px #ffffff12;
+}
+.guard-page .guard-note p { color: var(--muted); }
+.network-panel {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.network-panel > .process-card {
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--inset);
+}
+
+.heart-kicker, .heart-copy > p, .heart-promise p, .heart-specs span, .reactor-caption {
+  color: var(--muted);
+}
+.heart-promise b, .heart-specs strong { color: var(--text); }
+
+.nav, .brand-caption, .eyebrow, .sidebar-footer,
+.metric small, .metric em, .process-search, .process-sort, .process-count,
+.process-identity p, .process-facts span, .process-tile-description,
+.process-tile-description .description-placeholder, .process-search input::placeholder {
+  color: var(--muted);
+}
+
+.nav.active, .metric strong, .process-identity h3,
+.process-facts strong, .process-sort select, .process-search input {
+  color: var(--text);
+}
+
+.nav.active, .tile-action.assistant-action {
+  background: var(--selected);
+  border-color: var(--edge);
+}
+
+.nav.active { box-shadow: inset 0 1px #ffffff30; }
+.nav-badge, .process-text-action, .text-action, .firewall-advanced-toggle {
+  color: var(--link);
+}
+
+.primary, .ps-actions .ps-main {
+  background: linear-gradient(170deg, #fff2, transparent 74%), var(--accent);
+  color: #161131;
+  box-shadow: 0 4px 11px #16056925, inset 0 1px #ffffff36;
+}
+
+.tile-action, .sort-direction, .icon-button, .row-action, .ps-holder .ps-trigger,
+.ps-dialog .ps-secondary, .chat-suggestions button {
+  background: var(--control);
+  color: var(--text);
+  border-color: var(--line);
+  box-shadow: inset 0 1px #ffffff13;
+}
+
+.ps-holder .ps-trigger.ps-active { background: var(--selected); border-color: var(--edge); }
+
+.process-controls, .chat-composer {
+  background: #04102e44;
+  border-color: var(--edge);
+}
+
+.process-search input, .process-sort select, .process-facts > div,
+.search, .firewall-form input, .firewall-form select, .firewall-filter-list select,
+.setting-control > input, .setting-control > select, .interval-control,
+.chat-composer textarea, .guard-page select, .guard-dialog input, .guard-dialog select {
+  background: var(--inset);
+  border-color: var(--line);
+  box-shadow: inset 0 1px 2px #05062e14;
+}
+
+select option { background: #102041; color: var(--text); }
+
+.process-tile, .rule-card, .firewall-form, .chat-message {
+  background: linear-gradient(150deg, #ffffff0e, transparent 60%), var(--card);
+  border-color: var(--edge);
+  box-shadow: 0 4px 16px #03062317, inset 0 1px #ffffff26;
+}
+
+.process-tile.blocked {
+  background: linear-gradient(145deg, var(--blocked), transparent), var(--card);
+  border-color: var(--blocked-edge);
+}
+
+.process-tile-actions { border-color: var(--line); }
+
+.badge.verified, .rule-status.enabled {
+  color: #91ffdb;
+  background: #11c68c24;
+  border-color: #60efbd70;
+}
+
+.badge.blocked, .tile-action.active.danger {
+  color: #ffb6c6;
+  background: var(--blocked);
+  border-color: var(--blocked-edge);
+}
+
+/* Text on translucent panels needs to stay legible over the brighter horizon. */
+.secondary-head small, .external-ip p, .rule-workspace-head p, .rule-card header p,
+.rule-card-details b, .rule-card-description, .empty, .search input::placeholder,
+.firewall-layout .secondary-head p, .firewall-layout td small, .firewall-program-field small,
+.firewall-preset small, .firewall-filter-list label, .settings-intro p:not(.eyebrow),
+.settings-section > header p, .setting-row p, .setting-control small, .about-details p,
+.assistant-chat-header p, .chat-welcome p, .chat-composer small,
+.chat-composer textarea::placeholder, .guard-page small, .guard-page p {
+  color: var(--muted);
+}
+
+th { background: #102344fa; color: var(--muted); }
+td { color: var(--text); }
+tr:hover td { background: var(--control); }
+
+.guard-dialog, .ps-dialog, .ps-menu, .ps-notice {
+  background: linear-gradient(150deg, #233665, #0c1e40 75%);
+  border-color: var(--edge);
+  border-top-color: #eff5ff9e;
+  box-shadow: 0 14px 40px #02081e70, inset 0 1px 1px #ffffff2b;
+}
+
+.process-feed-scroll, .table-wrap, .settings-page, .guard-page, .rule-workspace,
+.firewall-layout, .chat {
+  scrollbar-color: var(--edge) transparent;
+}
+
+.tile-action.assistant-action:hover, .sort-direction:hover, .icon-button:hover,
+.row-action:enabled:hover, .ps-holder .ps-trigger:hover {
+  background: #a79bff47;
+  border-color: #c6bcff96;
+}
+
+button:focus-visible, summary:focus-visible, select:focus-visible,
+.search:focus-within, .process-search input:focus-visible,
+.chat-composer textarea:focus-visible {
+  outline: 2px solid #d5cdff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active), (prefers-contrast: more) {
+  :root[data-desktop] { --pane: #102143; --card: #142747; }
+}

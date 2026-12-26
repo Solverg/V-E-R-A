@@ -150,7 +150,7 @@ function initPreview(){
   });
 }
 
-export async function backendRequest(action, payload = {}) {
+export async function backendRequest(action, payload = {}, password) {
   if (!isTauri()) {
     preview??=initPreview();
     if(action.startsWith("presets."))return {ok:true,data:preview.presets(action,payload)};
@@ -160,7 +160,7 @@ export async function backendRequest(action, payload = {}) {
     return response;
   }
   const request = JSON.stringify({ action, ...payload });
-  const result = await invoke("backend_request", { request });
+  const result = await invoke("backend_request", { request, password });
   const response = JSON.parse(result);
   if (!response.ok) throw new Error(response.error || "Backend вернул ошибку.");
   return response;

@@ -12,6 +12,13 @@ managing process, firewall, network, and startup controls.
 
 - Lists live Windows processes, including PID, CPU, memory use, executable
   path, locally checked Authenticode status, and blocking state.
+- [Защита приложений](docs/app-protection.md) hides selected desktop windows
+  behind one local master password for 5, 15 or 30 minute access grants.
+  The password also gates normal exits, update installation and disabling
+  protection. **Запретить запуск** optionally denies execution of individual
+  user-owned NTFS files even when V.E.R.A. is closed. Remove these restrictions
+  before uninstalling V.E.R.A. or moving the files. See the linked guide for
+  single-launch limitations and recovery.
 - Creates path-aware block rules. Permanent rules are re-applied while
   monitoring is enabled; **Kill-on-Launch** rules run only during the first
   enabled monitoring cycle after V.E.R.A. starts.
@@ -30,7 +37,8 @@ managing process, firewall, network, and startup controls.
 - Supports app autostart and system-tray operation. By default, closing the
   window hides V.E.R.A. while monitoring continues in the background. Disable
   **Сворачивать в трей** to exit on close. Left-click the tray icon or use
-  **Open V.E.R.A.** to restore the window. **Exit** stops the app completely.
+  **Open V.E.R.A.** to restore the window. **Exit** stops the app completely
+  after password verification if a master password is set.
   When notifications are enabled, Windows receives one notification for each
   monitoring pass that closed at least one process.
 
@@ -61,7 +69,7 @@ for terminology rules.
 ```text
 Tauri UI (HTML/CSS/JavaScript)
         │
-Tauri IPC
+Tauri IPC and Rust host ── Windows window events, master password and exit gate
         │
 Python backend sidecar (processes, signatures, rules, network, firewall)
         │
@@ -119,6 +127,7 @@ with the sample data.
 
 ```powershell
 npx --yes --package @playwright/cli playwright-cli -s=vera-tests open http://127.0.0.1:1420/ --browser=msedge
+npx --yes --package @playwright/cli playwright-cli -s=vera-tests run-code --filename=tests/ui_stability.cjs
 npx --yes --package @playwright/cli playwright-cli -s=vera-tests run-code --filename=tests/ui_regressions.cjs
 npx --yes --package @playwright/cli playwright-cli -s=vera-tests close
 ```

@@ -12,8 +12,28 @@ use std::os::windows::process::CommandExt;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
+
+mod protection;
+use protection::Guard;
+
+#[cfg(windows)]
+mod glass;
+
+// A synchronous command runs on the WebView thread that owns the compositor.
+#[tauri::command]
+fn sync_panel_blur(window: tauri::WebviewWindow, panels: Vec<[u32; 5]>) -> bool {
+    #[cfg(windows)]
+    {
+        window.label() == "main" && window.hwnd().is_ok_and(|hwnd| glass::sync(hwnd, &panels))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, panels);
+        false
+    }
+}
 
 const SIDECAR_DIRECTORY: &str = "binaries/vera-backend-x86_64-pc-windows-msvc";
 const SIDECAR_EXECUTABLE: &str = "vera-backend-x86_64-pc-windows-msvc.exe";
@@ -227,10 +247,21 @@ mod tests {
 }
 
 #[tauri::command]
-async fn backend_request(app: AppHandle, request: String) -> Result<String, String> {
+async fn backend_request(app: AppHandle, request: String, password: Option<String>) -> Result<String, String> {
+    let password = zeroize::Zeroizing::new(password.unwrap_or_default());
     tauri::async_runtime::spawn_blocking(move || {
         let message: serde_json::Value = serde_json::from_str(&request).map_err(|e| e.to_string())?;
         let action = message["action"].as_str().ok_or("Нет команды")?;
+        if (action == "settings.set" && message["values"].get("autostart").is_some()
+            && message["values"]["autostart"] != true)
+            || (action == "app_autostart.set" && (message["enabled"] != true || message.get("command").is_some()))
+        {
+            app.state::<Guard>().authorize(&password)?;
+        }
+        if action == "startup.toggle" && message["item"]["raw_key"].as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case("V.E.R.A.")) {
+            return Err("Управляйте автозапуском V.E.R.A. в настройках.".into());
+        }
         if action.starts_with("assistant.") || matches!(action,
             "settings.test_provider" | "process.describe" | "processes.icons" |
             "processes.verify_signatures" | "network.public_ip") {
@@ -251,6 +282,14 @@ async fn backend_request(app: AppHandle, request: String) -> Result<String, Stri
     }).await.map_err(|e| e.to_string())?
 }
 
+fn request_exit(app: &AppHandle) {
+    if app.state::<Guard>().needs_exit_password() {
+        protection::prompt_exit(app);
+    } else {
+        app.exit(0);
+    }
+}
+
 #[tauri::command]
 fn open_process_location(path: String) -> Result<(), String> {
     let candidate = PathBuf::from(path);
@@ -265,7 +304,6 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_process::init())
         // Windows can start the app from the shortcut while an autostarted
         // copy is already hidden in the notification area.  Accept the new
         // launch only as a request to restore that existing copy; otherwise
@@ -277,6 +315,14 @@ pub fn run() {
         .manage(MonitorState::default())
         .manage(BackendWorkGate::default())
         .setup(|app| {
+            if let Err(error) = protection::start(app.handle()) {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+                let text: Vec<u16> = error.encode_utf16().chain([0]).collect();
+                unsafe {
+                    MessageBoxW(std::ptr::null_mut(), text.as_ptr(), windows_sys::w!("V.E.R.A."), MB_ICONERROR);
+                }
+                return Err(std::io::Error::other(error).into());
+            }
             let open = MenuItem::with_id(app, "open", "Открыть V.E.R.A.", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -291,7 +337,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => request_exit(app),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -349,17 +395,33 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
+                #[cfg(windows)]
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    glass::shutdown();
+                }
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
                     if window.state::<MonitorState>().exit_on_close.load(Ordering::Acquire) {
-                        window.app_handle().exit(0);
+                        request_exit(window.app_handle());
                     } else {
-                        api.prevent_close();
+                        let _ = window.emit("protection-dismiss", ());
                         let _ = window.hide();
                     }
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_request, open_process_location])
-        .run(tauri::generate_context!())
-        .expect("failed to run V.E.R.A. desktop shell");
+        .invoke_handler(tauri::generate_handler![
+            sync_panel_blur, backend_request, open_process_location, protection::protection_status,
+            protection::protection_action, protection::download_update, protection::install_update
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to build V.E.R.A. desktop shell")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if app.state::<Guard>().needs_exit_password() {
+                    api.prevent_exit();
+                    protection::prompt_exit(app);
+                }
+            }
+        });
 }

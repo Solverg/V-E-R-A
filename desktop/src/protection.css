@@ -1,0 +1,50 @@
+.guard-page { min-width:0; min-height:0; overflow:auto; padding:14px; display:flex; flex-direction:column; gap:14px }
+.guard-list { flex:1 0 auto; display:flex; flex-direction:column }
+.guard-empty { margin-block:auto }
+.guard-page > .glass { border-radius:20px; padding:20px 22px }
+.guard-page h2, .guard-dialog h2 { margin:0; font-size:18px; letter-spacing:-.35px }
+.guard-page p, .guard-dialog p { margin:6px 0 0; line-height:1.55; color:#b4bfdc; font-size:13px }
+.guard-overview { display:flex; align-items:center; gap:16px; background:linear-gradient(115deg,#273560c9,#2c2147ba) }
+.guard-badge { display:grid; place-items:center; width:52px; height:52px; flex-shrink:0; border:1px solid #aaadff55; background:linear-gradient(130deg,#638aff42,#ad7df929); border-radius:16px; color:#bfcaff }
+.guard-badge.on { color:#8ae8ce; border-color:#63ebc756; background:#38cea21e }
+.guard-badge svg { width:27px; height:27px }
+.guard-actions { display:flex; gap:8px; margin-left:auto; justify-content:flex-end; flex-wrap:wrap }
+.guard-page button, .guard-dialog button { font-size:12px; padding:10px 14px; white-space:nowrap }
+.guard-page button:disabled, .guard-dialog button:disabled { opacity:.48; cursor:default; transform:none }
+.guard-page :focus-visible, .guard-dialog :focus-visible { outline:2px solid #a8b6ff; outline-offset:2px }
+.guard-list h2 span { margin-left:5px; padding:3px 8px; border-radius:9px; background:#8d95ff23; color:#c1c9ff; font-size:12px }
+.guard-picker { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto auto; gap:10px; margin:18px 0 10px }
+.guard-dialog input, .guard-page select, .guard-dialog select { width:100%; min-width:0; padding:10px 12px; font-size:13px; border:1px solid #92a1db4d; border-radius:10px; color:#f0f2ff; background:#10162c; text-overflow:ellipsis }
+.guard-entry { padding:15px 0; border-top:1px solid #ffffff14 }
+.guard-entry:last-child { padding-bottom:2px }
+.guard-row { display:flex; gap:12px; align-items:center }
+.guard-system { display:flex; gap:9px; align-items:center; margin-top:12px; padding:10px 12px; color:#acb8da; background:#0b122757; border-radius:12px; font-size:12px; line-height:1.45 }
+.guard-system > span { display:flex; align-items:center; gap:8px; margin-right:auto }
+.guard-system.enforced { color:#8ae8ce; background:#39ba9b10 }
+.guard-system.failed { color:#ffb2b8; background:#e984950d }
+.guard-system svg { width:18px; flex-shrink:0 }
+.guard-system button { padding:8px 11px }
+.guard-row img { width:32px; height:32px; object-fit:contain }
+.guard-filename { flex:1; min-width:0 }
+.guard-filename > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.guard-page strong, .guard-dialog strong { font-size:14px; color:#f2f5ff }
+.guard-page small, .guard-dialog small { color:#a2aed1; font-size:12px; margin-top:4px }
+.guard-empty { text-align:center; padding:36px 10px; border-top:1px solid #ffffff12 }
+.guard-empty svg { width:34px; color:#a6b0f1 }
+.guard-empty h3 { font-size:16px; margin:10px 0 0 }
+.guard-note { padding:0 12px }
+.guard-note p { font-size:12px; color:#9faace; margin:0 0 5px }
+.guard-dialog { width:min(420px,95vw); border:1px solid #98aaff4d; border-radius:22px; background:linear-gradient(145deg,#202c4b,#141a31 62%); color:#f5f6ff; padding:26px; box-shadow:0 25px 75px #040613b0; max-height:92vh }
+.guard-dialog::backdrop { background:#040818b8; backdrop-filter:blur(5px) }
+.guard-dialog h2 { margin-top:17px; font-size:21px }
+.guard-dialog label { display:grid; gap:7px; margin-top:15px; color:#c3cce9; font-size:13px }
+.guard-target { overflow-wrap:anywhere; margin:14px 0 10px; padding:10px 14px; border-radius:11px; background:#737de619 }
+.guard-target small { display:block; max-height:65px; overflow:auto }
+.guard-dialog [role="alert"], .guard-list [role="alert"] { color:#ffa8b0; font-size:13px; margin-top:12px }
+.guard-dialog .guard-actions { margin-top:20px }
+@media (max-width:1100px) {
+  .guard-page > .glass { padding:18px }
+  .guard-overview { gap:12px }
+  .guard-row { gap:8px }
+  .guard-page button { padding:9px 10px }
+}

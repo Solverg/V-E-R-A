@@ -26,6 +26,7 @@ __pycache__/
 settings.json
 blocked.json
 presets.json
+protection.json
 descriptions.json
 
 # Test, type-check, and coverage output
@@ -52,6 +53,7 @@ dist/
 .eggs/
 desktop/node_modules/
 desktop/dist/
+desktop/output/playwright/
 desktop/src-tauri/target/
 desktop/src-tauri/binaries/
 desktop/src-tauri/gen/

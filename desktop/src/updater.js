@@ -1,25 +1,15 @@
 import { check } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { invoke, Resource } from "@tauri-apps/api/core";
 
 export async function checkForUpdate() {
   const update = await check();
   return update ? { available: true, update } : { available: false };
 }
 
-export async function downloadUpdate(update, onProgress) {
-  await update.download(onProgress);
+export async function downloadUpdate(update) {
+  update.downloadedBytes = new Resource(await invoke("download_update", { rid: update.rid }));
 }
 
-export async function installDownloadedUpdate(update) {
-  try {
-    await update.install();
-  } finally {
-    await update.close().catch(() => undefined);
-  }
-  await relaunch();
-}
-
-export async function installUpdate(update, onProgress) {
-  await downloadUpdate(update, onProgress);
-  await installDownloadedUpdate(update);
+export async function installDownloadedUpdate(update, password) {
+  await invoke("install_update", { rid: update.downloadedBytes.rid, password });
 }
